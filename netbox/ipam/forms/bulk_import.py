@@ -431,42 +431,46 @@ class IPAddressImportForm(PrimaryModelImportForm):
             self.instance.assigned_object = self.cleaned_data['fhrp_group']
 
         ipaddress = super().save(*args, **kwargs)
-
-        # Set as primary for device/VM
-        parent = self.cleaned_data.get('device') or self.cleaned_data.get('virtual_machine')
-        if parent and self.cleaned_data.get('is_primary') is not None:
-            if self.cleaned_data.get('is_primary'):
-                parent.snapshot()
-                if self.instance.address.version == 4:
-                    parent.primary_ip4 = ipaddress
-                elif self.instance.address.version == 6:
-                    parent.primary_ip6 = ipaddress
-                parent.save()
-            else:
-                # Only clear the primary IP if this IP is currently set as primary
-                if self.instance.address.version == 4 and parent.primary_ip4 == ipaddress:
-                    parent.snapshot()
-                    parent.primary_ip4 = None
-                    parent.save()
-                elif self.instance.address.version == 6 and parent.primary_ip6 == ipaddress:
-                    parent.snapshot()
-                    parent.primary_ip6 = None
-                    parent.save()
-
-        # Set as OOB for device
-        parent = self.cleaned_data.get('device')
-        if parent and self.cleaned_data.get('is_oob') is not None:
-            if self.cleaned_data.get('is_oob'):
-                parent.snapshot()
-                parent.oob_ip = ipaddress
-                parent.save()
-            elif parent.oob_ip == ipaddress:
-                # Only clear OOB if this IP is currently set as the OOB IP
-                parent.snapshot()
-                parent.oob_ip = None
-                parent.save()
+        self._update_primary_ip(ipaddress)
+        self._update_oob_ip(ipaddress)
 
         return ipaddress
+
+    def _update_primary_ip(self, ipaddress):
+        """
+        Set or clear this IP as the primary IP of its device or VM. An empty column (None) leaves the
+        parent alone, and False only clears the primary IP if this IP is the one currently set.
+        """
+        parent = self.cleaned_data.get('device') or self.cleaned_data.get('virtual_machine')
+        is_primary = self.cleaned_data.get('is_primary')
+        if not parent or is_primary is None:
+            return
+        field = 'primary_ip4' if ipaddress.address.version == 4 else 'primary_ip6'
+        if is_primary:
+            self._set_parent_ip(parent, field, ipaddress)
+        elif getattr(parent, field) == ipaddress:
+            self._set_parent_ip(parent, field, None)
+
+    def _update_oob_ip(self, ipaddress):
+        """
+        Set or clear this IP as the OOB IP of its device, with the same None and False rules as the
+        primary IP.
+        """
+        parent = self.cleaned_data.get('device')
+        is_oob = self.cleaned_data.get('is_oob')
+        if not parent or is_oob is None:
+            return
+        if is_oob:
+            self._set_parent_ip(parent, 'oob_ip', ipaddress)
+        elif parent.oob_ip == ipaddress:
+            self._set_parent_ip(parent, 'oob_ip', None)
+
+    @staticmethod
+    def _set_parent_ip(parent, field, value):
+        # Snapshot first so the changelog records the parent's state before the change
+        parent.snapshot()
+        setattr(parent, field, value)
+        parent.save()
 
 
 class FHRPGroupImportForm(PrimaryModelImportForm):
