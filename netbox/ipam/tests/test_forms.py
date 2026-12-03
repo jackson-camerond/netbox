@@ -208,6 +208,85 @@ class IPAddressImportFormTestCase(TestCase):
         self.device.refresh_from_db()
         self.assertEqual(self.device.oob_ip, ip1, "OOB IP was incorrectly cleared by a row with is_oob=False")
 
+    def test_import_ipv6_primary(self):
+        """
+        Importing an IPv6 address with is_primary=True should set primary_ip6 on the device
+        and leave primary_ip4 alone.
+        """
+        form = IPAddressImportForm(data={
+            'address': '2001:db8::1/64',
+            'status': 'active',
+            'device': 'Device 1',
+            'interface': 'eth0',
+            'is_primary': True,
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        ip = form.save()
+
+        self.device.refresh_from_db()
+        self.assertEqual(self.device.primary_ip6, ip)
+        self.assertIsNone(self.device.primary_ip4)
+
+    def test_false_clears_current_primary(self):
+        """
+        Reimporting the device's current primary IP with is_primary=False should clear it.
+        """
+        form1 = IPAddressImportForm(data={
+            'address': '10.10.10.1/24',
+            'status': 'active',
+            'device': 'Device 1',
+            'interface': 'eth0',
+            'is_primary': True,
+        })
+        self.assertTrue(form1.is_valid(), form1.errors)
+        ip1 = form1.save()
+
+        self.device.refresh_from_db()
+        self.assertEqual(self.device.primary_ip4, ip1)
+
+        form2 = IPAddressImportForm(instance=ip1, data={
+            'address': '10.10.10.1/24',
+            'status': 'active',
+            'device': 'Device 1',
+            'interface': 'eth0',
+            'is_primary': False,
+        })
+        self.assertTrue(form2.is_valid(), form2.errors)
+        form2.save()
+
+        self.device.refresh_from_db()
+        self.assertIsNone(self.device.primary_ip4)
+
+    def test_false_clears_current_oob(self):
+        """
+        Reimporting the device's current OOB IP with is_oob=False should clear it.
+        """
+        form1 = IPAddressImportForm(data={
+            'address': '10.10.10.1/24',
+            'status': 'active',
+            'device': 'Device 1',
+            'interface': 'eth0',
+            'is_oob': True,
+        })
+        self.assertTrue(form1.is_valid(), form1.errors)
+        ip1 = form1.save()
+
+        self.device.refresh_from_db()
+        self.assertEqual(self.device.oob_ip, ip1)
+
+        form2 = IPAddressImportForm(instance=ip1, data={
+            'address': '10.10.10.1/24',
+            'status': 'active',
+            'device': 'Device 1',
+            'interface': 'eth0',
+            'is_oob': False,
+        })
+        self.assertTrue(form2.is_valid(), form2.errors)
+        form2.save()
+
+        self.device.refresh_from_db()
+        self.assertIsNone(self.device.oob_ip)
+
 
 class IPAddressFormTestCase(TestCase):
     """Tests for setting and clearing a primary or OOB IP from the IP address edit form."""
