@@ -42,54 +42,75 @@ class PortMappingField(forms.Field):
             return []
         # A list is assumed to already be the flat ['tcp/80', ...] form (e.g. set programmatically)
         if isinstance(value, list):
-            mappings = value
-        else:
-            try:
-                rows = json.loads(value)
-            except (TypeError, ValueError):
-                raise ValidationError(_("Invalid port mapping data."))
-            if not isinstance(rows, list):
-                raise ValidationError(_("Invalid port mapping data."))
+            return validate_port_mappings(value)
 
-            mappings = []
-            for position, row in enumerate(rows, start=1):
-                # The widget's JS always submits a list of {protocol, ports} objects, but the hidden
-                # input is just POST data: a hand-crafted payload can put anything here, so validate the
-                # shape rather than letting a non-dict row raise AttributeError (a 500) on .get() below.
-                if not isinstance(row, dict):
-                    raise ValidationError(_("Invalid port mapping data."))
-                protocol = row.get('protocol')
-                raw_ports = row.get('ports')
-                # Likewise `protocol` is only ever a string, and `ports` either a string (the widget's
-                # comma/range format) or a list of ports (set programmatically); anything else would reach
-                # expand_port_mapping() and fail there on .strip().
-                if (
-                    (protocol is not None and not isinstance(protocol, str))
-                    or (raw_ports is not None and not isinstance(raw_ports, (str, list)))
-                ):
-                    raise ValidationError(_("Invalid port mapping data."))
-                if isinstance(raw_ports, str):
-                    raw_ports = raw_ports.strip()
-                # Ignore entirely-empty rows (e.g. the default blank row on an untouched form)
-                if not protocol and not raw_ports:
-                    continue
-                # Expand via the shared helper, which accepts either the widget's comma/range string or an
-                # already-expanded list, rejects a blank protocol, and preserves a protocol-without-ports
-                # row as a bare 'protocol/' token. Errors are re-raised with the row's position (among the
-                # submitted rows — the widget omits entirely-blank ones), since it renders one row per
-                # protocol and an unqualified "must specify a protocol" gives no clue which row to fix.
-                # Errors from validate_port_mappings() below are deliberately left unqualified: each quotes
-                # the offending mapping already, and a duplicate spans two rows.
-                try:
-                    mappings.extend(expand_port_mapping(protocol, raw_ports))
-                except ValidationError as e:
-                    raise ValidationError([
-                        _("Row {position}: {error}").format(position=position, error=message)
-                        for message in e.messages
-                    ])
+        mappings = []
+        for position, row in enumerate(self._load_rows(value), start=1):
+            protocol, raw_ports = self._validate_row(row)
+            # Ignore entirely-empty rows (e.g. the default blank row on an untouched form)
+            if not protocol and not raw_ports:
+                continue
+            mappings.extend(self._expand_row(position, protocol, raw_ports))
 
         # Shared validation returns the canonical (normalized) list of protocol/port strings
         return validate_port_mappings(mappings)
+
+    @staticmethod
+    def _load_rows(value):
+        """
+        Decode the widget's JSON into its list of rows.
+        """
+        try:
+            rows = json.loads(value)
+        except (TypeError, ValueError):
+            raise ValidationError(_("Invalid port mapping data."))
+        if not isinstance(rows, list):
+            raise ValidationError(_("Invalid port mapping data."))
+        return rows
+
+    @staticmethod
+    def _validate_row(row):
+        """
+        Check the shape of one row and return its protocol and ports, with string ports stripped.
+        """
+        # The widget's JS always submits a list of {protocol, ports} objects, but the hidden
+        # input is just POST data: a hand-crafted payload can put anything here, so validate the
+        # shape rather than letting a non-dict row raise AttributeError (a 500) on .get() below.
+        if not isinstance(row, dict):
+            raise ValidationError(_("Invalid port mapping data."))
+        protocol = row.get('protocol')
+        raw_ports = row.get('ports')
+        # Likewise `protocol` is only ever a string, and `ports` either a string (the widget's
+        # comma/range format) or a list of ports (set programmatically); anything else would reach
+        # expand_port_mapping() and fail there on .strip().
+        if (
+            (protocol is not None and not isinstance(protocol, str))
+            or (raw_ports is not None and not isinstance(raw_ports, (str, list)))
+        ):
+            raise ValidationError(_("Invalid port mapping data."))
+        if isinstance(raw_ports, str):
+            raw_ports = raw_ports.strip()
+        return protocol, raw_ports
+
+    @staticmethod
+    def _expand_row(position, protocol, raw_ports):
+        """
+        Expand one row into protocol/port mappings, prefixing any error with the row's position.
+        """
+        # Expand via the shared helper, which accepts either the widget's comma/range string or an
+        # already-expanded list, rejects a blank protocol, and preserves a protocol-without-ports
+        # row as a bare 'protocol/' token. Errors are re-raised with the row's position (among the
+        # submitted rows — the widget omits entirely-blank ones), since it renders one row per
+        # protocol and an unqualified "must specify a protocol" gives no clue which row to fix.
+        # Errors from validate_port_mappings() in to_python() are deliberately left unqualified: each
+        # quotes the offending mapping already, and a duplicate spans two rows.
+        try:
+            return expand_port_mapping(protocol, raw_ports)
+        except ValidationError as e:
+            raise ValidationError([
+                _("Row {position}: {error}").format(position=position, error=message)
+                for message in e.messages
+            ])
 
     def has_changed(self, initial, data):
         # Compare the parsed mappings rather than raw strings, so cosmetic differences (row/port
