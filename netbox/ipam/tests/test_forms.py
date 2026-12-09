@@ -16,6 +16,7 @@ from ipam.forms.filtersets import ServiceFilterForm, ServiceTemplateFilterForm, 
 from ipam.forms.widgets import PortMappingWidget
 from ipam.models import IPAddress, Prefix, VLANGroup
 from utilities.forms.widgets import FilterModifierWidget
+from virtualization.models import VirtualMachine, VMInterface
 
 
 class PrefixFormTestCase(TestCase):
@@ -313,6 +314,8 @@ class IPAddressFormTestCase(TestCase):
             name='eth1',
             type=InterfaceTypeChoices.TYPE_1GE_FIXED,
         )
+        cls.virtual_machine = VirtualMachine.objects.create(name='VM 1', site=site)
+        cls.vminterface = VMInterface.objects.create(virtual_machine=cls.virtual_machine, name='vm-eth0')
 
     def test_primary_for_parent_sets_primary_ip4(self):
         form = IPAddressForm(data={
@@ -406,6 +409,54 @@ class IPAddressFormTestCase(TestCase):
 
         self.device.refresh_from_db()
         self.assertIsNone(self.device.oob_ip)
+
+    def test_unchecking_primary_keeps_other_ip(self):
+        ip1 = IPAddress.objects.create(address=IPNetwork('10.0.0.1/24'), assigned_object=self.interface1)
+        self.device.primary_ip4 = ip1
+        self.device.save()
+
+        # Saving a different IP on the same device with the box unchecked must not clear ip1
+        form = IPAddressForm(data={
+            'address': '10.0.0.2/24',
+            'status': 'active',
+            'interface': self.interface2.pk,
+            'primary_for_parent': False,
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+
+        self.device.refresh_from_db()
+        self.assertEqual(self.device.primary_ip4, ip1)
+
+    def test_unchecking_oob_keeps_other_ip(self):
+        ip1 = IPAddress.objects.create(address=IPNetwork('10.0.0.1/24'), assigned_object=self.interface1)
+        self.device.oob_ip = ip1
+        self.device.save()
+
+        form = IPAddressForm(data={
+            'address': '10.0.0.2/24',
+            'status': 'active',
+            'interface': self.interface2.pk,
+            'oob_for_parent': False,
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+
+        self.device.refresh_from_db()
+        self.assertEqual(self.device.oob_ip, ip1)
+
+    def test_vm_interface_sets_primary_ip4(self):
+        form = IPAddressForm(data={
+            'address': '10.0.1.1/24',
+            'status': 'active',
+            'vminterface': self.vminterface.pk,
+            'primary_for_parent': True,
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        ip = form.save()
+
+        self.virtual_machine.refresh_from_db()
+        self.assertEqual(self.virtual_machine.primary_ip4, ip)
 
     def test_primary_for_parent_requires_interface(self):
         form = IPAddressForm(data={
