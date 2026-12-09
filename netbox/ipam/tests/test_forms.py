@@ -531,6 +531,39 @@ class PortMappingFieldTestCase(TestCase):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 field.clean(value)
 
+    def test_malformed_payload_message(self):
+        """
+        Every malformed payload, including one that isn't JSON at all, reports the same generic
+        message rather than a row error or a message from further down the pipeline.
+        """
+        field = PortMappingField()
+        for value in (
+            'abc',                                      # not JSON
+            '5',                                        # a JSON scalar
+            '"tcp/80"',                                 # a JSON string
+            '{"protocol": "tcp", "ports": "80"}',       # an object rather than a list of them
+            '[5]',                                      # a list of non-objects
+            '[[1, 2]]',                                 # a list of lists
+            '[null]',                                   # a null row
+            '[{"protocol": "tcp", "ports": {"a": 1}}]',  # ports of the wrong type
+            '[{"protocol": ["tcp"], "ports": "80"}]',   # protocol of the wrong type
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(ValidationError) as cm:
+                    field.clean(value)
+                self.assertEqual(cm.exception.messages, ['Invalid port mapping data.'])
+
+    def test_blank_rows_skipped(self):
+        """An entirely blank row (e.g. the widget's default row) is dropped, even with whitespace ports."""
+        field = PortMappingField()
+        value = field.clean('[{"protocol": "", "ports": "  "}, {"protocol": "tcp", "ports": "80"}]')
+        self.assertEqual(value, ['tcp/80'])
+
+    def test_list_value_passes_through(self):
+        """A list is taken as the flat protocol/port form and goes straight to shared validation."""
+        field = PortMappingField()
+        self.assertEqual(field.to_python(['TCP/080', 'udp/53']), ['tcp/80', 'udp/53'])
+
     def test_widget_tolerates_malformed_value(self):
         """
         Re-rendering an invalid bound form hands the widget back the raw POST value, which may be valid
