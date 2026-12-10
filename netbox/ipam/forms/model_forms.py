@@ -396,10 +396,25 @@ class IPAddressForm(TenancyForm, PrimaryModelForm):
         ]
 
     def __init__(self, *args, **kwargs):
+        kwargs['initial'] = self._initial_with_assigned_object(kwargs.get('instance'), kwargs.get('initial', {}))
+        super().__init__(*args, **kwargs)
 
-        # Initialize helper selectors
-        instance = kwargs.get('instance')
-        initial = kwargs.get('initial', {}).copy()
+        # Initialize parent object & fields if IP address is already assigned
+        if self.instance.pk and self.instance.assigned_object:
+            self._init_assigned_object_fields()
+
+        # Disable object assignment fields if the IP address is designated as primary or OOB
+        if self.initial.get('primary_for_parent') or self.initial.get('oob_for_parent'):
+            self.fields['interface'].disabled = True
+            self.fields['vminterface'].disabled = True
+            self.fields['fhrpgroup'].disabled = True
+
+    @staticmethod
+    def _initial_with_assigned_object(instance, initial):
+        """
+        Return a copy of the initial data with the helper selector for the assigned object filled in.
+        """
+        initial = initial.copy()
         if instance:
             if type(instance.assigned_object) is Interface:
                 initial['interface'] = instance.assigned_object
@@ -407,36 +422,31 @@ class IPAddressForm(TenancyForm, PrimaryModelForm):
                 initial['vminterface'] = instance.assigned_object
             elif type(instance.assigned_object) is FHRPGroup:
                 initial['fhrpgroup'] = instance.assigned_object
-        kwargs['initial'] = initial
+        return initial
 
-        super().__init__(*args, **kwargs)
+    def _init_assigned_object_fields(self):
+        """
+        Set the primary/OOB checkboxes from the parent and filter the interface selectors to that parent.
+        """
+        assigned_object = self.instance.assigned_object
+        parent = getattr(assigned_object, 'parent_object', None)
+        if parent and (
+            self.instance.address.version == 4 and parent.primary_ip4_id == self.instance.pk or
+            self.instance.address.version == 6 and parent.primary_ip6_id == self.instance.pk
+        ):
+            self.initial['primary_for_parent'] = True
 
-        # Initialize parent object & fields if IP address is already assigned
-        if self.instance.pk and self.instance.assigned_object:
-            parent = getattr(self.instance.assigned_object, 'parent_object', None)
-            if parent and (
-                self.instance.address.version == 4 and parent.primary_ip4_id == self.instance.pk or
-                self.instance.address.version == 6 and parent.primary_ip6_id == self.instance.pk
-            ):
-                self.initial['primary_for_parent'] = True
+        if parent and getattr(parent, 'oob_ip_id', None) == self.instance.pk:
+            self.initial['oob_for_parent'] = True
 
-            if parent and getattr(parent, 'oob_ip_id', None) == self.instance.pk:
-                self.initial['oob_for_parent'] = True
-
-            if type(instance.assigned_object) is Interface:
-                self.fields['interface'].widget.add_query_params({
-                    'device_id': instance.assigned_object.device.pk,
-                })
-            elif type(instance.assigned_object) is VMInterface:
-                self.fields['vminterface'].widget.add_query_params({
-                    'virtual_machine_id': instance.assigned_object.virtual_machine.pk,
-                })
-
-        # Disable object assignment fields if the IP address is designated as primary or OOB
-        if self.initial.get('primary_for_parent') or self.initial.get('oob_for_parent'):
-            self.fields['interface'].disabled = True
-            self.fields['vminterface'].disabled = True
-            self.fields['fhrpgroup'].disabled = True
+        if type(assigned_object) is Interface:
+            self.fields['interface'].widget.add_query_params({
+                'device_id': assigned_object.device.pk,
+            })
+        elif type(assigned_object) is VMInterface:
+            self.fields['vminterface'].widget.add_query_params({
+                'virtual_machine_id': assigned_object.virtual_machine.pk,
+            })
 
     def clean(self):
         super().clean()
