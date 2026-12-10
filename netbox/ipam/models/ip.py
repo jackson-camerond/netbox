@@ -1144,38 +1144,39 @@ class IPAddress(ContactsMixin, PrimaryModel):
                     ).format(ip=self.address, range=parent_range)
                 })
 
-        if self._original_assigned_object_id and self._original_assigned_object_type_id:
-            parent = getattr(self.assigned_object, 'parent_object', None)
-            ct = ContentType.objects.get_for_id(self._original_assigned_object_type_id)
-            original_assigned_object = ct.get_object_for_this_type(pk=self._original_assigned_object_id)
-            original_parent = getattr(original_assigned_object, 'parent_object', None)
-
-            # can't use is_primary_ip as self.assigned_object might be changed
-            is_primary = False
-            if self.family == 4 and hasattr(original_parent, 'primary_ip4'):
-                if original_parent.primary_ip4_id == self.pk:
-                    is_primary = True
-            if self.family == 6 and hasattr(original_parent, 'primary_ip6'):
-                if original_parent.primary_ip6_id == self.pk:
-                    is_primary = True
-
-            if is_primary and (parent != original_parent):
-                raise ValidationError(
-                    _("Cannot reassign IP address while it is designated as the primary IP for the parent object")
-                )
-
-            # can't use is_oob_ip as self.assigned_object might be changed
-            if hasattr(original_parent, 'oob_ip') and original_parent.oob_ip_id == self.pk:
-                if parent != original_parent:
-                    raise ValidationError(
-                        _("Cannot reassign IP address while it is designated as the OOB IP for the parent object")
-                    )
+        self._validate_reassignment()
 
         # Validate IP status selection
         if self.status == IPAddressStatusChoices.STATUS_SLAAC and self.family != 6:
             raise ValidationError({
                 'status': _("Only IPv6 addresses can be assigned SLAAC status")
             })
+
+    def _validate_reassignment(self):
+        """
+        Block moving this IP to a different parent while it's the primary or OOB IP of its original parent.
+        """
+        if not (self._original_assigned_object_id and self._original_assigned_object_type_id):
+            return
+        parent = getattr(self.assigned_object, 'parent_object', None)
+        ct = ContentType.objects.get_for_id(self._original_assigned_object_type_id)
+        original_assigned_object = ct.get_object_for_this_type(pk=self._original_assigned_object_id)
+        original_parent = getattr(original_assigned_object, 'parent_object', None)
+        if parent == original_parent:
+            return
+
+        # can't use is_primary_ip as self.assigned_object might be changed
+        field = 'primary_ip4' if self.family == 4 else 'primary_ip6'
+        if hasattr(original_parent, field) and getattr(original_parent, f'{field}_id') == self.pk:
+            raise ValidationError(
+                _("Cannot reassign IP address while it is designated as the primary IP for the parent object")
+            )
+
+        # can't use is_oob_ip as self.assigned_object might be changed
+        if hasattr(original_parent, 'oob_ip') and original_parent.oob_ip_id == self.pk:
+            raise ValidationError(
+                _("Cannot reassign IP address while it is designated as the OOB IP for the parent object")
+            )
 
     def save(self, *args, **kwargs):
 

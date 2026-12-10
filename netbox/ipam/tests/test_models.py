@@ -1569,8 +1569,11 @@ class IPAddressTestCase(TestCase):
 
     @classmethod
     def setUpTestData(cls):
-        device = create_test_device('Device 1')
-        cls.interface = Interface.objects.create(device=device, name='eth0')
+        cls.device = create_test_device('Device 1')
+        cls.interface = Interface.objects.create(device=cls.device, name='eth0')
+        cls.interface2 = Interface.objects.create(device=cls.device, name='eth1')
+        device2 = create_test_device('Device 2')
+        cls.other_interface = Interface.objects.create(device=device2, name='eth0')
 
     def test_family_string(self):
         # Test property when address is a string
@@ -1722,6 +1725,59 @@ class IPAddressTestCase(TestCase):
     def test_network_id_without_interface(self):
         # The rule only applies to interface assignment
         ip = IPAddress(address=IPNetwork('10.0.0.0/24'))
+        self.assertIsNone(ip.clean())
+
+    #
+    # Primary and OOB reassignment validation
+    #
+
+    PRIMARY_REASSIGN_ERROR = (
+        'Cannot reassign IP address while it is designated as the primary IP for the parent object'
+    )
+    OOB_REASSIGN_ERROR = 'Cannot reassign IP address while it is designated as the OOB IP for the parent object'
+
+    def _create_assigned_ip(self, address, parent_field=None):
+        ip = IPAddress.objects.create(address=IPNetwork(address), assigned_object=self.interface)
+        if parent_field:
+            setattr(self.device, parent_field, ip)
+            self.device.save()
+        # Reload so clean() knows the original assignment
+        return IPAddress.objects.get(pk=ip.pk)
+
+    def assertNonFieldError(self, ip, message):
+        with self.assertRaises(ValidationError) as cm:
+            ip.clean()
+        self.assertEqual(cm.exception.messages, [message])
+        self.assertFalse(hasattr(cm.exception, 'error_dict'))
+
+    def test_reassign_primary_ip4_to_other_device(self):
+        ip = self._create_assigned_ip('10.0.0.1/24', 'primary_ip4')
+        ip.assigned_object = self.other_interface
+
+        self.assertNonFieldError(ip, self.PRIMARY_REASSIGN_ERROR)
+
+    def test_reassign_primary_ip6_to_other_device(self):
+        ip = self._create_assigned_ip('2001:db8::1/64', 'primary_ip6')
+        ip.assigned_object = self.other_interface
+
+        self.assertNonFieldError(ip, self.PRIMARY_REASSIGN_ERROR)
+
+    def test_reassign_oob_ip_to_other_device(self):
+        ip = self._create_assigned_ip('10.0.0.1/24', 'oob_ip')
+        ip.assigned_object = self.other_interface
+
+        self.assertNonFieldError(ip, self.OOB_REASSIGN_ERROR)
+
+    def test_reassign_primary_ip_within_same_device(self):
+        ip = self._create_assigned_ip('10.0.0.1/24', 'primary_ip4')
+        ip.assigned_object = self.interface2
+
+        self.assertIsNone(ip.clean())
+
+    def test_reassign_non_primary_ip_to_other_device(self):
+        ip = self._create_assigned_ip('10.0.0.1/24')
+        ip.assigned_object = self.other_interface
+
         self.assertIsNone(ip.clean())
 
 
