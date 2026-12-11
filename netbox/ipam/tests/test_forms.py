@@ -492,6 +492,60 @@ class IPAddressFormTestCase(TestCase):
         self.assertFalse(form.is_valid())
         self.assertIn('Cannot reassign out-of-Band IP address for the parent device', form.errors['__all__'])
 
+    #
+    # Initial values and disabled fields when editing an existing IP
+    #
+
+    ASSIGNMENT_FIELDS = ('interface', 'vminterface', 'fhrpgroup')
+
+    def _create_ip(self, address, assigned_object=None, parent_field=None):
+        ip = IPAddress.objects.create(address=IPNetwork(address), assigned_object=assigned_object or self.interface1)
+        if parent_field:
+            setattr(self.device, parent_field, ip)
+            self.device.save()
+        return ip
+
+    def test_initial_selects_assigned_interface(self):
+        ip = self._create_ip('10.0.0.1/24')
+        self.assertEqual(IPAddressForm(instance=ip).initial['interface'], self.interface1)
+
+        vm_ip = self._create_ip('10.0.1.1/24', assigned_object=self.vminterface)
+        self.assertEqual(IPAddressForm(instance=vm_ip).initial['vminterface'], self.vminterface)
+
+    def test_initial_primary_for_parent(self):
+        for address, parent_field in (('10.0.0.1/24', 'primary_ip4'), ('2001:db8::1/64', 'primary_ip6')):
+            with self.subTest(parent_field=parent_field):
+                ip = self._create_ip(address, parent_field=parent_field)
+                self.assertTrue(IPAddressForm(instance=ip).initial.get('primary_for_parent'))
+
+        ip = self._create_ip('10.0.0.2/24')
+        self.assertFalse(IPAddressForm(instance=ip).initial.get('primary_for_parent'))
+
+    def test_initial_oob_for_parent(self):
+        ip = self._create_ip('10.0.0.1/24', parent_field='oob_ip')
+        self.assertTrue(IPAddressForm(instance=ip).initial.get('oob_for_parent'))
+
+    def test_assignment_fields_disabled_when_designated(self):
+        for address, parent_field in (('10.0.0.1/24', 'primary_ip4'), ('10.0.0.2/24', 'oob_ip')):
+            with self.subTest(parent_field=parent_field):
+                form = IPAddressForm(instance=self._create_ip(address, parent_field=parent_field))
+                for field in self.ASSIGNMENT_FIELDS:
+                    self.assertTrue(form.fields[field].disabled, field)
+
+    def test_assignment_fields_enabled_when_not_designated(self):
+        form = IPAddressForm(instance=self._create_ip('10.0.0.1/24'))
+        for field in self.ASSIGNMENT_FIELDS:
+            self.assertFalse(form.fields[field].disabled, field)
+
+    def test_initial_kwarg_not_mutated(self):
+        initial = {'description': 'test'}
+        IPAddressForm(instance=self._create_ip('10.0.0.1/24'), initial=initial)
+        self.assertEqual(initial, {'description': 'test'})
+
+    def test_interface_widget_filtered_to_parent(self):
+        form = IPAddressForm(instance=self._create_ip('10.0.0.1/24'))
+        self.assertIn('device_id', form.fields['interface'].widget.static_params)
+
 
 class VLANFormTestCase(TestCase):
 
