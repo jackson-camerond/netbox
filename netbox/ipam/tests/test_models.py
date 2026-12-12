@@ -53,6 +53,20 @@ class AggregateTestCase(TestCase):
 
 class IPRangeTestCase(TestCase):
 
+    OVERLAP_ERROR = 'Defined addresses overlap with range {} in VRF {}'
+
+    def _create_range(self, start, end, vrf=None):
+        return IPRange.objects.create(start_address=IPNetwork(start), end_address=IPNetwork(end), vrf=vrf)
+
+    def assertOverlapError(self, iprange, existing, vrf=None):
+        """
+        Assert clean() raises only the overlap error, naming the existing range, and not a field error.
+        """
+        with self.assertRaises(ValidationError) as cm:
+            iprange.clean()
+        self.assertEqual(cm.exception.messages, [self.OVERLAP_ERROR.format(existing, vrf)])
+        self.assertFalse(hasattr(cm.exception, 'error_dict'))
+
     def test_family_string(self):
         # Test property when start_address is a string
         ip_range = IPRange(start_address='10.0.0.1/24', end_address='10.0.0.254/24')
@@ -87,21 +101,21 @@ class IPRangeTestCase(TestCase):
         iprange_4_200.clean()
 
         # Overlapping range entirely within existing
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesMessage(ValidationError, self.OVERLAP_ERROR.format(iprange_3_100_199, None)):
             iprange_3_123_124 = IPRange.objects.create(
                 start_address=IPNetwork('1.2.3.123/26'), end_address=IPNetwork('1.2.3.124/26')
             )
             iprange_3_123_124.clean()
 
         # Overlapping range starting within existing
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesMessage(ValidationError, self.OVERLAP_ERROR.format(iprange_4_1_99, None)):
             iprange_4_98_101 = IPRange.objects.create(
                 start_address=IPNetwork('1.2.4.98/24'), end_address=IPNetwork('1.2.4.101/24')
             )
             iprange_4_98_101.clean()
 
         # Overlapping range ending within existing
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesMessage(ValidationError, self.OVERLAP_ERROR.format(iprange_4_200, None)):
             iprange_4_198_201 = IPRange.objects.create(
                 start_address=IPNetwork('1.2.4.198/24'), end_address=IPNetwork('1.2.4.201/24')
             )
@@ -169,6 +183,56 @@ class IPRangeTestCase(TestCase):
         # regression where start_address == end_address is rejected earlier.
         with self.assertRaisesMessage(ValidationError, 'Defined addresses overlap'):
             iprange.clean()
+
+    # Existing range for the overlap cases below is 10.0.0.10 to 10.0.0.20
+
+    def test_overlap_new_range_starts_inside_existing(self):
+        existing = self._create_range('10.0.0.10/24', '10.0.0.20/24')
+        iprange = IPRange(start_address=IPNetwork('10.0.0.15/24'), end_address=IPNetwork('10.0.0.25/24'))
+        self.assertOverlapError(iprange, existing)
+
+    def test_overlap_new_range_ends_inside_existing(self):
+        existing = self._create_range('10.0.0.10/24', '10.0.0.20/24')
+        iprange = IPRange(start_address=IPNetwork('10.0.0.5/24'), end_address=IPNetwork('10.0.0.15/24'))
+        self.assertOverlapError(iprange, existing)
+
+    def test_overlap_new_range_contains_existing(self):
+        existing = self._create_range('10.0.0.10/24', '10.0.0.20/24')
+        iprange = IPRange(start_address=IPNetwork('10.0.0.5/24'), end_address=IPNetwork('10.0.0.25/24'))
+        self.assertOverlapError(iprange, existing)
+
+    def test_overlap_existing_range_contains_new(self):
+        existing = self._create_range('10.0.0.10/24', '10.0.0.20/24')
+        iprange = IPRange(start_address=IPNetwork('10.0.0.12/24'), end_address=IPNetwork('10.0.0.18/24'))
+        self.assertOverlapError(iprange, existing)
+
+    def test_overlap_shared_endpoint(self):
+        existing = self._create_range('10.0.0.10/24', '10.0.0.20/24')
+        for start, end in (('10.0.0.20/24', '10.0.0.30/24'), ('10.0.0.1/24', '10.0.0.10/24')):
+            with self.subTest(start=start, end=end):
+                iprange = IPRange(start_address=IPNetwork(start), end_address=IPNetwork(end))
+                self.assertOverlapError(iprange, existing)
+
+    def test_adjacent_ranges_allowed(self):
+        self._create_range('10.0.0.10/24', '10.0.0.20/24')
+        for start, end in (('10.0.0.21/24', '10.0.0.30/24'), ('10.0.0.1/24', '10.0.0.9/24')):
+            with self.subTest(start=start, end=end):
+                IPRange(start_address=IPNetwork(start), end_address=IPNetwork(end)).clean()
+
+    def test_overlap_in_different_vrf_allowed(self):
+        vrf = VRF.objects.create(name='VRF 1')
+        self._create_range('10.0.0.10/24', '10.0.0.20/24')
+        IPRange(start_address=IPNetwork('10.0.0.15/24'), end_address=IPNetwork('10.0.0.25/24'), vrf=vrf).clean()
+
+    def test_overlap_in_same_vrf(self):
+        vrf = VRF.objects.create(name='VRF 1')
+        existing = self._create_range('10.0.0.10/24', '10.0.0.20/24', vrf=vrf)
+        iprange = IPRange(start_address=IPNetwork('10.0.0.15/24'), end_address=IPNetwork('10.0.0.25/24'), vrf=vrf)
+        self.assertOverlapError(iprange, existing, vrf=vrf)
+
+    def test_existing_range_does_not_overlap_itself(self):
+        existing = self._create_range('10.0.0.10/24', '10.0.0.20/24')
+        existing.clean()
 
     def test_get_child_ips_host_portion(self):
         iprange = IPRange.objects.create(

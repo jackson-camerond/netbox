@@ -753,33 +753,7 @@ class IPRange(ContactsMixin, PrimaryModel):
                 })
 
             # Check for overlapping ranges
-            overlapping_ranges = (
-                IPRange.objects.exclude(pk=self.pk)
-                .filter(vrf=self.vrf)
-                .filter(
-                    # Starts inside
-                    Q(
-                        start_address__host__inet__gte=self.start_address.ip,
-                        start_address__host__inet__lte=self.end_address.ip,
-                    ) |
-                    # Ends inside
-                    Q(
-                        end_address__host__inet__gte=self.start_address.ip,
-                        end_address__host__inet__lte=self.end_address.ip,
-                    ) |
-                    # Starts & ends outside
-                    Q(
-                        start_address__host__inet__lte=self.start_address.ip,
-                        end_address__host__inet__gte=self.end_address.ip,
-                    )
-                )
-            )
-            if overlapping_ranges.exists():
-                raise ValidationError(
-                    _("Defined addresses overlap with range {overlapping_range} in VRF {vrf}").format(
-                        overlapping_range=overlapping_ranges.first(),
-                        vrf=self.vrf
-                    ))
+            self._validate_no_overlap()
 
             # Validate maximum size
             MAX_SIZE = 2 ** 32 - 1
@@ -787,6 +761,38 @@ class IPRange(ContactsMixin, PrimaryModel):
                 raise ValidationError(
                     _("Defined range exceeds maximum supported size ({max_size})").format(max_size=MAX_SIZE)
                 )
+
+    def _validate_no_overlap(self):
+        """
+        Raise a ValidationError if this range overlaps another range in the same VRF.
+        """
+        overlapping_ranges = (
+            IPRange.objects.exclude(pk=self.pk)
+            .filter(vrf=self.vrf)
+            .filter(
+                # Starts inside
+                Q(
+                    start_address__host__inet__gte=self.start_address.ip,
+                    start_address__host__inet__lte=self.end_address.ip,
+                ) |
+                # Ends inside
+                Q(
+                    end_address__host__inet__gte=self.start_address.ip,
+                    end_address__host__inet__lte=self.end_address.ip,
+                ) |
+                # Starts & ends outside
+                Q(
+                    start_address__host__inet__lte=self.start_address.ip,
+                    end_address__host__inet__gte=self.end_address.ip,
+                )
+            )
+        )
+        if overlapping_ranges.exists():
+            raise ValidationError(
+                _("Defined addresses overlap with range {overlapping_range} in VRF {vrf}").format(
+                    overlapping_range=overlapping_ranges.first(),
+                    vrf=self.vrf
+                ))
 
     def save(self, *args, **kwargs):
 
